@@ -73,6 +73,15 @@ def command(comment, ids):
         return None
     if b in ("/cancel", "/resume", "/retry", "/status"):
         return b[1:], ""
+    m = re.fullmatch(r"/artifact-info (output|legacy) ("+NAME+r")", b)
+    if m:
+        return "artifact-info", m.groups()
+    m = re.fullmatch(r"/export (output|legacy) ("+NAME+r") ("+SHA+r")", b)
+    if m:
+        return "export", m.groups()
+    m = re.fullmatch(r"/retry-export ([1-9][0-9]{0,18})", b)
+    if m:
+        return "retry-export", int(m[1])
     if b.startswith("/followup\n") and b[10:].strip():
         return "followup", b[10:]
     return None

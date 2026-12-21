@@ -12,7 +12,13 @@ queue, durable state and acknowledgement retry, no silent crash replay,
 serialized tasks, session resume, real subprocess exit/cancellation using
 a fake Codex process, output filtering, relay run trust checks, archive
 member and hash validation, and secret environment filtering. These checks
-do not contact live GitHub or the LLM.
+do not contact live GitHub or the LLM. Review regressions additionally
+exercise the exact formerly queued-follow-up case, completed-turn restart,
+cancel/retry ordering, rejected symlinks/hard links/FIFO/oversize and bad hashes,
+wrong repo/branch/HEAD PR results, and a simulated two-way artifact transport
+with lost dispatch response and stable receipt recovery. Hosted PR CI checks
+out the exact PR commit, runs the same suite and compiles Python; no secrets
+or artifact relay are used.
 
 ## Live Apple Silicon smoke (explicitly opt-in)
 
@@ -39,15 +45,23 @@ exact commit hashes, run URLs, file SHA-256 and elapsed times.
    `/resume`, or `/retry` when there is no recorded session. Try normal
    `stop` and verify clean state. Verify a request to merge/deploy leaves the
    target unchanged; task branches only.
-5. Send a small synthetic ZIP using `artifact-send`. Make sure the relay
-   ran on GitHub-hosted Linux, the artifact is visible only to readers of
-   the private queue, and staging is removed after verification. Pass its
-   reference in a task. Retrieve using `artifact-get` into a fresh path and
-   compare `shasum -a 256` and `cmp` to the input. Repeat using an intentionally
-   wrong hash reference: the file must not appear. Use the relay/sender from
-   each end to verify both travel directions. Simulate an interrupted
-   send: once the matching staging asset exists, resume with the logged
-   transfer ID and original exact bytes, without overwriting the staging key.
+5. In the disposable task, write a synthetic ZIP under `.dispatcher-outputs`.
+   From the ChatGPT issue submit `/artifact-info output smoke.zip`; verify
+   nothing was uploaded. Then send `/export output smoke.zip <reported SHA>`.
+   Confirm the GitHub-hosted relay's privacy, matching run/name/SHA-256, and
+   staging cleanup. To retrieve in ChatGPT, use its GitHub connection for
+   the **private queue**: list artifacts on the reported run, select the one
+   exact name, and download its workflow-artifact ZIP by artifact ID. Read it
+   as a file, check the single member `payload.bin` against the reported SHA,
+   and treat the nested ZIP as opaque. A connection that can list artifacts
+   may not have permission or a binary download tool; fall back to the
+   authenticated `artifact-get` command. This is download, not direct
+   connector binary upload. For the inverse direction, stage a synthetic ZIP
+   using `artifact-send` from an authorized endpoint, attach its reference
+   to a new issue, and confirm its pinned bytes in the Mac checkout.
+   Compare `shasum -a 256` and `cmp` to input; a wrong hash must not produce
+   a destination. Simulate a lost acknowledgement and use `/retry-export`
+   or manual resume as appropriate, without uploading unapproved files.
 6. Review and manually publish a task branch and draft PR in the disposable
    target. Confirm `/status` reports the PR only for its matching head. Push
    a different SHA to the published branch and verify it is no longer reported

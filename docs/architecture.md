@@ -28,7 +28,9 @@ neither the installer nor broker enables an overage.
 2. One process holds a POSIX lock across work, with the lock descriptor
    inherited by Codex. A private journal records request, seen comments,
    branch, turn, session and outbox. The accepted snapshot persists before
-   running; interrupted work is never silently replayed. A result event
+   running; interrupted work is never silently replayed. Restart discards
+   queued continuations already seen before the recovery boundary. Cancellation,
+   failure and local stop enforce a new explicit resume/retry. A result event
    marker deduplicates retries after lost GitHub response (not a distributed
    exactly-once guarantee); startup recovers a session ID from bounded local
    JSONL if available.
@@ -51,7 +53,13 @@ neither the installer nor broker enables an overage.
    outside comments. PR reporting checks the target repository, exact branch,
    and current HEAD. A human reviews, reruns required checks and publishes.
    The broker never writes to either target repository remotely.
-5. Artifact transfer sends a temporary file to a UUID-named private release
+5. Explicit exports use a separate queue-only credential and run between
+   Codex turns. Each source is one filename within a fixed task output or
+   separately installed legacy staging root. Every directory and file is
+   opened without following links; the broker verifies regular-file identity,
+   link count, byte cap and the authorized digest across a private snapshot.
+   A stable transfer ID, persisted launch intent and receipt allow retry
+   without repeating an indeterminate dispatch. Artifact transfer sends a temporary file to a UUID-named private release
    asset. The relay verifies the bytes, publishes exactly one `payload.bin`,
    and retains it for seven days. The downloader checks run metadata,
    repository, branch, workflow, result, archive (when GitHub supplies a
@@ -80,3 +88,5 @@ neither the installer nor broker enables an overage.
   512 MiB. Use approved, separately hashed chunks above the cap. The sender
   needs room for the input, its snapshot and verification download. Never
   transfer sensitive data to a repo with a broad reader list.
+
+Remote target publication remains a separate [publisher proposal](publisher-proposal.md).

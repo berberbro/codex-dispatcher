@@ -88,6 +88,36 @@ do not install third-party Codex extensions for this account.
 Use the README commands to start, stop and check status. Shut down if you
 remove GitHub access, rotate the token, or suspect the queue was changed.
 
+## Optional issue-driven export
+
+Leave `enable_exports` false until the private relay and a dedicated
+**queue-only** token are approved. To enable, use `enable_exports: true`
+and supply that token as `DISPATCHER_RELAY_TOKEN` only to the broker.
+Its permissions are Contents read/write and Actions read/write on the
+private **control repo only**, not on either target. It is not passed to Codex
+or used to clone a target. Do not reuse any target write token. Keep the
+queue default branch protected and the account locked down. This is not a
+privilege boundary against a hostile same-user process; never run untrusted
+projects in the dispatcher account.
+
+To make a one-off legacy ZIP available after separately approving its export,
+set `legacy_export_root` to a dedicated local directory (not a home or
+downloads directory). Under that root, create `task-<queue issue number>`
+and **copy** the one approved ZIP there as a regular file. Don't link it
+from elsewhere. Use `/artifact-info legacy filename.zip`, review the hash,
+then `/export legacy filename.zip SHA256`. No personal directory is searched.
+For task products, use `output` in place of `legacy`; Codex saves them in
+the task's gitignored `.dispatcher-outputs`. Manual transfer remains available.
+
+For a failed/interrupted transfer, check the GitHub run and relay staging
+slot, then issue `/retry-export <original request comment ID>`. Retrying uses
+the pinned bytes and stable identity. An unacknowledged workflow launch is
+never blindly dispatched again. If no run exists after investigation, use a
+new explicit command with the same reviewed digest. If a completed Actions
+run failed, rerun it in GitHub only after addressing its failure and before
+retrying the issue command. Clean up staging and local snapshots of
+completed tasks according to your retention rules.
+
 ## Local review and manual draft PR
 
 After a completed turn, inspect the checkout at

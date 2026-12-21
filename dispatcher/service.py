@@ -1,4 +1,5 @@
 import copy
+from datetime import datetime, timezone
 import fcntl
 import json
 import os
@@ -14,6 +15,7 @@ import time
 from . import protocol as p
 from .artifacts import HARD_CAP
 from .github import GitHub, HubError
+from .exports import perform
 from .worker import codex_env, inspect_checkout, parse_events, run
 
 
@@ -61,6 +63,14 @@ def config(path):
     root, home = Path(cfg["state_dir"]), Path(cfg["codex_home"])
     if root == home or root in home.parents or home in root.parents:
         raise ValueError("Codex home and dispatcher state must be separate")
+    cfg.setdefault("enable_exports", False)
+    if type(cfg["enable_exports"]) is not bool:
+        raise ValueError("enable_exports must be boolean")
+    if cfg.get("legacy_export_root"):
+        legacy = Path(cfg["legacy_export_root"]).expanduser().resolve()
+        if legacy == Path.home() or legacy in Path.home().parents or legacy == root or root in legacy.parents:
+            raise ValueError("legacy root must be a dedicated staging folder")
+        cfg["legacy_export_root"] = str(legacy)
     return cfg
 
 
@@ -120,12 +130,40 @@ class Broker:
         self.cancel = threading.Event()
         self.thread = None
         self.open = set()
+        self.export_active = None
+        self.export_thread = None
+        self.export_result = queue.Queue()
+        self.export_cancel = threading.Event()
 
     def folder(self, j):
         return self.state.root / f"task-{j['number']}"
 
+    @staticmethod
+    def pause(j, restart=False):
+        j["pending"].clear()
+        j["requires_resume"] = True
+        if restart:
+            j["commands_after"] = datetime.now(timezone.utc).isoformat()
+
+    @staticmethod
+    def fresh(j, c):
+        if "commands_after" not in j:
+            return True
+        try:
+            seen_at = datetime.fromisoformat(c["created_at"].replace("Z", "+00:00"))
+            return seen_at > datetime.fromisoformat(j["commands_after"])
+        except (ValueError, KeyError, TypeError):
+            return False
+
     def recover(self):
         for j in self.jobs.values():
+            if j["phase"] in ("running", "interrupted", "cancelled", "failed") or j["pending"]:
+                self.pause(j, restart=True)
+            for op in j.get("exports",{}).values():
+                if op["phase"] == "running":
+                    op["phase"] = "interrupted"
+                    self.state.emit(j, f"export-interrupted-{op['id']}",
+                                    f"Transfer interrupted; use `/retry-export {op['id']}` to check the same transfer.")
             if j["phase"] == "running":
                 log = self.folder(j) / f"turn-{j['turn']}.jsonl"
                 session, _, _ = parse_events(log, [])
@@ -183,7 +221,12 @@ class Broker:
                     continue
                 cmd, feedback = event
                 if cmd == "cancel":
-                    j["pending"].clear()
+                    self.pause(j)
+                    for op in j.get("exports",{}).values():
+                        if op["phase"] == "queued":
+                            op["phase"] = "cancelled"
+                    if self.export_active and self.export_active[0] == j["number"]:
+                        self.export_cancel.set()
                     if self.active == j["number"]:
                         self.cancel.set()
                     elif j["phase"] not in ("cancelled", "completed", "failed", "interrupted"):
@@ -199,22 +242,100 @@ class Broker:
                                                self.cfg["targets"][j["task"]["repo"]]["id"])
                                if j.get("commit") else None)
                     self.report(j, f"status-{c['id']}")
-                elif cmd == "retry" and j["phase"] in ("failed","interrupted","cancelled"):
-                    j["pending"].append([cmd, ""])
-                elif cmd in ("followup", "resume"):
-                    if j.get("session") or self.active == j["number"]:
+                elif cmd in ("export", "artifact-info", "retry-export"):
+                    self.accept_export(j,c,cmd,feedback)
+                elif cmd in ("retry", "followup", "resume") and self.fresh(j,c):
+                    in_flight = self.active == j["number"]
+                    paused = j.get("requires_resume", False)
+                    if cmd == "retry":
+                        if not in_flight and not j["pending"] and (paused or j["phase"] in ("failed","interrupted","cancelled")):
+                            j["pending"].append([cmd, ""])
+                            j["requires_resume"] = False
+                    elif cmd == "resume" and paused and not in_flight and j.get("session"):
                         j["pending"].append([cmd, feedback])
+                        j["requires_resume"] = False
+                    elif not paused and (j.get("session") or in_flight):
+                        if cmd != "resume" or not any(x[0] in ("resume","retry") for x in j["pending"]):
+                            j["pending"].append([cmd, feedback])
                     else:
-                        self.state.emit(j, f"no-session-{c['id']}",
-                                        "No saved session yet. Start the first turn or use `/retry` after failure.")
+                        self.state.emit(j, f"paused-{c['id']}",
+                                        "No turn queued. When stopped, use a new `/resume` for a saved session or `/retry` for a fresh one.")
                 j["seen"].append(c["id"])
                 self.state.save()
 
-    def launch(self):
-        if self.active is not None:
+    def accept_export(self, j, comment, cmd, data):
+        cid = comment["id"]
+        if not self.cfg.get("enable_exports") or j["number"] not in self.open:
+            self.state.emit(j, f"export-disabled-{cid}", "Task export is not enabled.")
+            return
+        ops = j.setdefault("exports", {})
+        if cmd == "retry-export":
+            op = ops.get(str(data))
+            if op and op["phase"] in ("failed","interrupted"):
+                op["phase"] = "queued"
+                op["reviewer"] = comment["user"]["id"]
+            return
+        root, name = data[:2]
+        if root == "legacy" and not self.cfg.get("legacy_export_root"):
+            self.state.emit(j, f"export-disabled-{cid}", "Legacy staging is not enabled.")
+            return
+        ops[str(cid)] = dict(id=cid,kind=cmd,root=root,name=name,phase="queued",attempt=0,
+                            reviewer=comment["user"]["id"],sha256=data[2] if len(data)==3 else None)
+
+    def launch_export(self):
+        if self.active is not None or self.export_active is not None:
             return
         for j in self.jobs.values():
-            if j["number"] in self.open and (j["phase"] == "queued" or j["pending"]):
+            if j["number"] not in self.open:
+                continue
+            for op in j.get("exports",{}).values():
+                if op["phase"] != "queued":
+                    continue
+                if (not self.cfg.get("enable_exports") or op["reviewer"] not in self.cfg["authorized_user_ids"]):
+                    op["phase"]="cancelled"
+                    self.state.save()
+                    continue
+                staging = self.state.root/"exports"
+                private_dir(staging)
+                op["phase"] = "running"
+                op["attempt"] += 1
+                self.state.save()
+                self.export_active = (j["number"],str(op["id"]))
+                self.export_cancel.clear()
+                args=(self.cfg,self.folder(j),j["number"],copy.deepcopy(op),staging,self.export_cancel)
+                self.export_thread = threading.Thread(target=lambda: self.export_result.put(perform(*args)))
+                self.export_thread.start()
+                return
+
+    def finish_export(self):
+        if self.export_active is None:
+            return
+        try:
+            result = self.export_result.get_nowait()
+        except queue.Empty:
+            return
+        self.export_thread.join()
+        n, cid = self.export_active
+        j = self.jobs[str(n)]
+        op = j["exports"][cid]
+        op.update(result)
+        if "reference" in result:
+            message = "Verified private Actions artifact: `"+json.dumps(result["reference"],sort_keys=True)+"`."
+        elif "info" in result:
+            i = result["info"]
+            message = f"File digest: `{i['sha256']}` ({i['bytes']} bytes). No upload."
+        else:
+            message = f"Artifact request {cid}: {op['phase']}. Inspect staging/Actions before retrying."
+        self.state.emit(j,f"export-{cid}-{op['attempt']}",message)
+        self.state.save()
+        self.export_active = self.export_thread = None
+
+    def launch(self):
+        if self.active is not None or self.export_active is not None:
+            return
+        for j in self.jobs.values():
+            if (j["number"] in self.open and not j.get("requires_resume")
+                    and (j["phase"] == "queued" or j["pending"])):
                 if j["pending"]:
                     cmd, feedback = j["pending"].pop(0)
                     if cmd == "retry":
@@ -248,6 +369,8 @@ class Broker:
         self.thread.join()
         j = self.jobs[str(self.active)]
         j.update(result)
+        if result["phase"] != "completed":
+            self.pause(j)
         self.report(j, f"result-{j['turn']}")
         self.state.save()
         self.active = self.thread = None
@@ -260,7 +383,9 @@ class Broker:
         self.discover()
         self.commands()
         self.finish()
+        self.finish_export()
         if allow_launch:
+            self.launch_export()
             self.launch()
         self.state.flush(self.hub, self.cfg["reporter_user_id"])
 
@@ -296,13 +421,23 @@ def start(cfg, hub, root):
                 except HubError:
                     print("GitHub unavailable or private queue check failed; no new turn started.", file=sys.stderr)
                     broker.finish()
+                    broker.finish_export()
                 # Wake promptly after a terminal result or a local stop request.
                 deadline = time.monotonic() + cfg["poll_seconds"]
                 while time.monotonic() < deadline and not marker.exists() and not stop.wait(.25):
                     broker.finish()
+                    broker.finish_export()
         finally:
             broker.cancel.set()
+            broker.export_cancel.set()
+            for j in broker.jobs.values():
+                if j["pending"] or j["phase"] == "running":
+                    broker.pause(j, restart=True)
+            broker.state.save()
             if broker.thread:
                 broker.thread.join()
                 broker.finish()
+            if broker.export_thread:
+                broker.export_thread.join()
+                broker.finish_export()
             marker.unlink(missing_ok=True)

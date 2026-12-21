@@ -43,16 +43,30 @@ execute downloaded content.
 | `/retry` | After failure, interruption or cancellation, start a new session in that checkout |
 | `/cancel` | Cancel active/queued work and clear queued follow-ups |
 | `/status` | Report phase, current branch/HEAD, reported tests, and any verified matching PR |
+| `/artifact-info output result.zip` | Hash a file already in this task's allowed output folder; no upload |
+| `/export output result.zip <sha256>` | Send those exact bytes through the enabled private relay |
+| `/retry-export <comment-id>` | Recover a failed/interrupted transfer without creating a new identity |
 
 The body and task pin are captured once; use new comments rather than editing
 old ones. Close finished queue issues; closing or removing the label prevents
 new turns, but does **not** stop an active turn. Use `/cancel` for that.
+After an interruption, failure, or cancellation, old queued turns do not
+replay. Send a new `/resume` or `/retry` after the broker stops that turn.
 The broker reports test claims as **Codex-reported**, not CI. A clean exit
 does not establish ticket acceptance. Review the checkout and publish a task
 branch or draft PR manually. No dispatcher command merges, deploys, promotes
 a checkpoint or spends on compute.
 
 ## Transferring files
+
+Remote export is off by default. When expressly enabled, use the
+`output` source (`.dispatcher-outputs/` within the task) or an
+operator-configured `legacy` source (a dedicated staged folder for that
+issue). Only a single regular file with the authorized SHA-256 is exported;
+symlinks, hard links, path traversal, and oversized files are refused. The
+private issue gets a run/name/SHA-256 reference, not the file in a comment.
+Use [the connector retrieval procedure](docs/verification.md) or the manual
+commands below.
 
 ```sh
 python3 -m dispatcher --config config.local.json artifact-send ./sample.zip

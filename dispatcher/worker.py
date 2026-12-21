@@ -95,6 +95,14 @@ def prepare(cfg, hub, job, folder, cancel):
     if not gitexclude.is_symlink() and "/.dispatcher-inputs/" not in gitexclude.read_text():
         with gitexclude.open("a") as f:
             f.write("\n/.dispatcher-inputs/\n")
+    outputs = place/".dispatcher-outputs"
+    if outputs.is_symlink():
+        raise RuntimeError("invalid output directory")
+    if cfg.get("enable_exports"):
+        outputs.mkdir(exist_ok=True)
+        if "/.dispatcher-outputs/" not in gitexclude.read_text():
+            with gitexclude.open("a") as f:
+                f.write("\n/.dispatcher-outputs/\n")
     for idx, r in enumerate(job["task"]["artifacts"], 1):
         if cancel.is_set():
             return place
@@ -117,6 +125,9 @@ def notes(job, cfg):
         prompt.append("Opaque verified inputs (do not commit):")
         prompt += [f".dispatcher-inputs/{i:02}.bin sha256:{r['sha256']}"
                    for i, r in enumerate(job["task"]["artifacts"], 1)]
+    if cfg.get("enable_exports"):
+        prompt.append("If requested, place reviewed opaque output only in .dispatcher-outputs. "
+                      "Do not commit or upload it. An authorized operator must pin the SHA-256.")
     prompt.append('End with a single JSON object like {"tests":{"label":"passed"}}. '
                   'Allowed statuses: passed, failed, not_run. Report evidence honestly.')
     return "\n\n".join(prompt).encode()

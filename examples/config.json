@@ -14,6 +14,8 @@
   "worker_path": "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin",
   "poll_seconds": 30,
   "task_timeout_seconds": 2700,
+  "enable_exports": false,
+  "legacy_export_root": null,
   "artifact_max_bytes": 536870912,
   "targets": {
     "example-owner/engine": {

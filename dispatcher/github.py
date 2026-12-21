@@ -15,8 +15,11 @@ class HubError(RuntimeError):
 class GitHub:
     def __init__(self, exe, queue):
         self.exe, self.queue = exe, queue
-        self.env = {**os.environ, "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1",
-                    "GIT_TERMINAL_PROMPT": "0"}
+        inherited = ("HOME", "PATH", "USER", "LOGNAME", "LANG", "LC_ALL",
+                     "TMPDIR", "GH_CONFIG_DIR", "GH_TOKEN")
+        self.env = {k: os.environ[k] for k in inherited if k in os.environ}
+        self.env.update(GH_PROMPT_DISABLED="1", GH_NO_UPDATE_NOTIFIER="1",
+                        GIT_TERMINAL_PROMPT="0")
 
     def gh(self, *args, timeout=30, stdin=None):
         try:
