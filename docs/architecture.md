@@ -71,7 +71,13 @@ neither the installer nor broker enables an overage.
 ## Recovery and limits
 
 - On `/cancel` or local `stop`, the worker stops the Codex process group
-  with TERM then KILL. A clone or download already in progress can finish or
+  with TERM then KILL, verifying live members of the exact process group
+  using the system process listing and reaping the direct child. If cleanup
+  cannot be verified, the task is interrupted and a persistent marker blocks
+  all new turns and exports, including after restart. Stop the broker, inspect
+  the recorded process group locally (and any escaped descendants), and seek
+  operator review of the journal before recovery. Do not remove the marker
+  or journal merely to resume work. A clone or download already in progress can finish or
   time out before cancellation completes; no Codex start after cancellation
   is observed. Sleep halts polling. Normal timeout is configured per turn.
 - On a crash leave the lock/state and checkout in place. If status still shows
