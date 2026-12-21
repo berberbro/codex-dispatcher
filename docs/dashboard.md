@@ -93,7 +93,8 @@ not placed in the feed or served to the browser. Add to the above command:
 ```
 
 The ID must be the allowed issue author/operator for the queue. The server
-checks exact queue identity, private visibility, current GitHub user, active
+checks the unguessable URL and independent form token, rejects cross-site
+requests, and verifies exact queue identity, private visibility, current GitHub user, active
 snapshot and issue identity before posting only the approved commands.
 Controls: request status, cancel (clears queued follow-ups), and resume
 saved session or retry after interruption. Cancel is not a reversible process
