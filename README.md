@@ -60,6 +60,12 @@ branch manually or request a hash-pinned candidate for the optional
 template is not installed. No dispatcher command merges, deploys, promotes
 a checkpoint or spends on compute.
 
+## Local monitoring dashboard
+
+The optional [main-account dashboard](docs/dashboard.md) uses a private read-only
+monitoring feed; enable scoped GitHub controls separately. No raw session files
+or target write credentials are shared.
+
 ## Transferring files
 
 Remote export is off by default. When expressly enabled, use the
