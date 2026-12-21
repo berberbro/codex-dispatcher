@@ -3,6 +3,7 @@ from http.server import ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 import threading
 import time
@@ -112,17 +113,24 @@ class MonitorTests(unittest.TestCase):
             finally:
                 conn.close()
         try:
-            self.assertEqual(request("GET",root)[0],200)
+            status,html=request("GET",root)
+            self.assertEqual(status,200)
+            csrf=re.search(rb'name="csrf" value="([^"]+)"',html).group(1).decode()
+            self.assertEqual(request("POST",root+"command",fields={"number":1,"action":"cancel"})[0],403)
+            self.assertEqual(request("POST",root+"command",fields={"number":1,"action":"cancel","csrf":"wrong"})[0],403)
+            self.assertEqual(request("POST",root+"command",{"Origin":"null","Sec-Fetch-Site":"cross-site"},{"number":1,"action":"cancel","csrf":csrf})[0],403)
             self.assertEqual(request("GET","/")[0],404)
             self.assertEqual(request("GET",root,{"Host":"evil.example"})[0],404)
-            self.assertEqual(request("POST",root+"command",{"Origin":"http://evil.example"},{"number":1,"action":"cancel"})[0],403)
-            self.assertEqual(request("POST",root+"command",fields={"number":1,"action":"merge"})[0],400)
+            self.assertEqual(request("POST",root+"command",{"Origin":"http://evil.example"},{"number":1,"action":"cancel","csrf":csrf})[0],403)
+            self.assertEqual(request("POST",root+"command",fields={"number":1,"action":"merge","csrf":csrf})[0],400)
             self.assertEqual(self.hub.posts,[])
-            self.assertEqual(request("POST",root+"command",fields={"number":1,"action":"cancel"})[0],200)
+            self.assertEqual(request("POST",root+"command",{"Origin":"null","Sec-Fetch-Site":"same-origin"},fields={"number":1,"action":"cancel","csrf":csrf})[0],200)
             self.assertEqual(self.hub.posts,["/cancel"])
+            self.assertEqual(request("POST",root+"command",{"Origin":f"http://127.0.0.1:{server.server_port}","Sec-Fetch-Site":"same-origin"},fields={"number":1,"action":"status","csrf":csrf})[0],200)
+            self.assertEqual(self.hub.posts,["/cancel","/status"])
             self.hub.api=lambda path: {"id":99} if path=="user" else issue()
-            self.assertEqual(request("POST",root+"command",fields={"number":1,"action":"resume"})[0],400)
-            self.assertEqual(self.hub.posts,["/cancel"])
+            self.assertEqual(request("POST",root+"command",fields={"number":1,"action":"resume","csrf":csrf})[0],400)
+            self.assertEqual(self.hub.posts,["/cancel","/status"])
         finally:
             server.shutdown()
             server.server_close()
