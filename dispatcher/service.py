@@ -7,6 +7,7 @@ from pathlib import Path
 import queue
 import signal
 import stat
+import subprocess
 import sys
 import tempfile
 import threading

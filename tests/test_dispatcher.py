@@ -15,7 +15,7 @@ import zipfile
 
 from dispatcher import artifacts as a, protocol as p, worker as w
 from dispatcher.github import GitHub, HubError
-from dispatcher.service import Broker, State
+from dispatcher.service import Broker, State, start
 
 TARGET = "example-owner/engine"
 UUID = "8ccb5c34-94b2-4b32-b6af-abf5a6da05c2"
@@ -167,6 +167,52 @@ class Queue(unittest.TestCase):
                 self.state.flush(self.hub,8)
         State(self.folder,91).flush(self.hub,8)
         self.assertEqual(len(self.hub.notes[1]),1)
+
+
+class Startup(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.script = self.root/"codex"
+        self.cfg = dict(CFG,codex_bin=str(self.script),gh_bin=sys.executable,
+                        poll_seconds=5)
+        self.hub = FakeGH()
+        self.hub.feed = []
+        self.hub.env = {"GH_TOKEN": "synthetic-test-token"}
+        self.hub.api = lambda path: {"id": CFG["reporter_user_id"]}
+        for sig in (signal.SIGINT,signal.SIGTERM):
+            self.addCleanup(signal.signal,sig,signal.getsignal(sig))
+
+    def login_script(self, status):
+        self.script.write_text(f"#!{sys.executable}\nimport os, sys\n"
+                               "assert sys.argv[1:] == ['login', 'status']\n"
+                               "assert 'GH_TOKEN' not in os.environ\n"
+                               f"print({status!r})\n")
+        self.script.chmod(0o700)
+
+    def test_start_idle_poll_and_clean_stop(self):
+        self.login_script("Logged in using ChatGPT")
+        polls = []
+        def issues():
+            polls.append(True)
+            (self.root/"stop").touch()
+            return iter([])
+        self.hub.issues = issues
+        with patch.dict(os.environ,{"GH_TOKEN":"synthetic-test-token"}), patch(
+                "dispatcher.service.run") as turn:
+            start(self.cfg,self.hub,self.root)
+            turn.assert_not_called()
+        self.assertEqual(polls,[True])
+        self.assertFalse((self.root/"stop").exists())
+        self.assertEqual(State(self.root,91).data["jobs"],{})
+
+    def test_start_rejects_non_chatgpt_login(self):
+        self.login_script("Logged in using API key")
+        with patch("dispatcher.service.Broker") as broker:
+            with self.assertRaisesRegex(RuntimeError,"sign into Codex with ChatGPT"):
+                start(self.cfg,self.hub,self.root)
+            broker.assert_not_called()
 
 
 class Artifact(unittest.TestCase):
