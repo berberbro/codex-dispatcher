@@ -16,6 +16,7 @@ def pack_candidate(cfg, place, base, head, dest, cancel):
     env.update(GIT_CONFIG_GLOBAL="/dev/null",GIT_CONFIG_NOSYSTEM="1",
                GIT_NO_REPLACE_OBJECTS="1",GIT_TERMINAL_PROMPT="0")
     cmd=[cfg["git_bin"],"-c","core.hooksPath=/dev/null","-c","core.fsmonitor=false",
+         "-c","maintenance.auto=false","-c","gc.auto=0",
          "pack-objects","--stdout","--revs","--delta-base-offset"]
     # Use a temp stdin so writing the two exact refs cannot block the supervisor.
     with tempfile.TemporaryFile() as inp, dest.open("xb") as out:

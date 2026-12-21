@@ -150,7 +150,8 @@ class SafeGit:
     def run(self,*args, network=False, stdin=None, fail=True):
         env=dict(self.env)
         cfg=["-c","core.hooksPath=/dev/null","-c","core.fsmonitor=false","-c","protocol.version=2",
-             "-c","fetch.fsckObjects=true","-c","transfer.fsckObjects=true","-c","http.followRedirects=false"]
+             "-c","fetch.fsckObjects=true","-c","transfer.fsckObjects=true","-c","http.followRedirects=false",
+             "-c","maintenance.auto=false","-c","gc.auto=0","-c","gc.autoDetach=false"]
         if network:
             env["GH_TOKEN"]=self.token
             cfg+=["-c","credential.helper=","-c","credential.helper=!/usr/bin/gh auth git-credential"]
