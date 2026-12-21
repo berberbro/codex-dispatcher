@@ -24,9 +24,9 @@ MAIN_USER='replace-with-main-short-username'
 id "$MAIN_USER"
 FEED=/Users/Shared/CodexDispatcherMonitor
 umask 077
-mkdir -m 700 "$FEED"     # must succeed; do not reuse an existing directory
-chmod +a "user:$MAIN_USER allow list,search,readattr,readextattr,readsecurity" "$FEED"
-chmod +a "user:$MAIN_USER allow read,readattr,readextattr,readsecurity,file_inherit,only_inherit" "$FEED"
+mkdir -m 700 "$FEED" &&
+chmod +a "user:$MAIN_USER allow list,search,readattr,readextattr,readsecurity" "$FEED" &&
+chmod +a "user:$MAIN_USER allow read,readattr,readextattr,readsecurity,file_inherit,only_inherit" "$FEED" &&
 ls -lde "$FEED"
 ```
 
