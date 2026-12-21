@@ -1,6 +1,7 @@
 """Read-only by default, loopback-local dashboard for the owner account."""
 import argparse
 from html import escape
+import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -80,7 +81,7 @@ def page(title,body,refresh=False):
             +body+"</main></body></html>").encode()
 
 
-def render(v, root, control):
+def render(v, root, control, csrf=None):
     live=fresh(v)
     state="Online" if live else "Offline / stale"
     jobs=v["jobs"]
@@ -89,7 +90,7 @@ def render(v, root, control):
     def form(n,action,label,name=None,sha=None,danger=False):
         if not control or not live:
             return ""
-        fields={"number":n,"action":action}
+        fields={"number":n,"action":action,"csrf":csrf or ""}
         if name is not None: fields["name"]=name
         if sha is not None: fields["sha"]=sha
         return (f'<form method="post" action="{h(root)}command">'
@@ -167,6 +168,7 @@ def render(v, root, control):
 
 
 def make_handler(feed_dir,queue,queue_id,root,control=False,hub=None,owner_id=None):
+    csrf=secrets.token_urlsafe(32)
     class Handler(BaseHTTPRequestHandler):
         def log_message(self,*args):
             pass  # Never log the private bearer URL or command forms.
@@ -175,7 +177,7 @@ def make_handler(feed_dir,queue,queue_id,root,control=False,hub=None,owner_id=No
             self.send_header("Content-Type","text/html; charset=utf-8")
             self.send_header("Content-Length",str(len(body)))
             self.send_header("Cache-Control","no-store")
-            self.send_header("Referrer-Policy","no-referrer")
+            self.send_header("Referrer-Policy","same-origin")
             self.send_header("X-Content-Type-Options","nosniff")
             self.send_header("Content-Security-Policy","default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
             self.end_headers()
@@ -183,14 +185,14 @@ def make_handler(feed_dir,queue,queue_id,root,control=False,hub=None,owner_id=No
         def allowed(self):
             origin=f"http://127.0.0.1:{self.server.server_port}"
             return (self.headers.get("Host")==origin.removeprefix("http://")
-                    and self.headers.get("Origin",origin)==origin
+                    and self.headers.get("Origin",origin) in (origin,"null")
                     and self.headers.get("Sec-Fetch-Site") not in ("cross-site","same-site"))
         def do_GET(self):
             if not self.allowed() or self.path!=root:
                 return self.reply(404,b"Not found")
             try:
                 v=read_feed(feed_dir,queue,queue_id)
-                return self.reply(200,render(v,root,control))
+                return self.reply(200,render(v,root,control,csrf))
             except (OSError,ValueError,TypeError,KeyError,AttributeError,OverflowError):
                 return self.reply(503,page("Waiting for feed","<h1>Waiting for private feed</h1><p>Verify the worker is running and read permissions are configured.</p>",True))
         def do_POST(self):
@@ -200,9 +202,15 @@ def make_handler(feed_dir,queue,queue_id,root,control=False,hub=None,owner_id=No
                 length=int(self.headers.get("Content-Length","0"))
                 if not 0<length<=2048 or self.headers.get_content_type()!="application/x-www-form-urlencoded":
                     raise ValueError("invalid form")
-                fields=parse_qs(self.rfile.read(length).decode(),strict_parsing=True,max_num_fields=4)
-                if any(len(v)!=1 for v in fields.values()) or set(fields)-{"number","action","name","sha"}:
+                fields=parse_qs(self.rfile.read(length).decode(),strict_parsing=True,max_num_fields=5)
+                if any(len(v)!=1 for v in fields.values()) or set(fields)-{"number","action","name","sha","csrf"}:
                     raise ValueError("invalid form")
+                # Browsers may serialize a privacy-restricted form origin as
+                # null. The secret form token is mandatory even for a normal
+                # same-origin request; an external page cannot read it.
+                supplied=fields.get("csrf",[""])[0]
+                if not supplied.isascii() or not hmac.compare_digest(supplied,csrf):
+                    return self.reply(403,b"Forbidden")
                 n=int(fields["number"][0]); action=fields["action"][0]
                 v=read_feed(feed_dir,queue,queue_id)
                 cmd=command_for(v,n,action,fields.get("name",[None])[0],fields.get("sha",[None])[0])
