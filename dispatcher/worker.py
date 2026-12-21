@@ -162,23 +162,52 @@ def parse_events(path, labels):
     return session, completed, reported
 
 
+class CleanupUnverified(RuntimeError):
+    """The next turn must not start until local process cleanup is verified."""
+
+
+def group_has_live_members(pgid):
+    # Darwin may return EPERM for killpg(pgid, 0) as a group is exiting.
+    # Inspect the exact group instead; zombies cannot execute work.
+    listing = subprocess.run(
+        ["/bin/ps", "-axo", "pgid=,stat="], check=True, capture_output=True,
+        text=True, timeout=5, env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"})
+    rows = [line.split() for line in listing.stdout.splitlines() if line.strip()]
+    if not rows or any(len(row) != 2 or not row[0].isdigit() for row in rows):
+        raise RuntimeError("cannot verify process groups")
+    return any(int(group) == pgid and not state.startswith("Z")
+               for group, state in rows)
+
+
 def terminate(proc):
-    for sig, delay in [(signal.SIGTERM, 4), (signal.SIGKILL, 0)]:
-        try:
-            os.killpg(proc.pid, sig)
-        except ProcessLookupError:
-            break
-        if delay:
-            # The leader may exit before grandchildren. Still signal the group.
+    try:
+        for sig, delay in [(signal.SIGTERM, 4), (signal.SIGKILL, 5)]:
+            proc.poll()
+            if not group_has_live_members(proc.pid):
+                break
+            try:
+                os.killpg(proc.pid, sig)
+            except ProcessLookupError:
+                pass  # A race with normal exit; verify below.
+            except PermissionError:
+                if group_has_live_members(proc.pid):
+                    raise
             deadline = time.monotonic() + delay
             while time.monotonic() < deadline:
                 proc.poll()
-                try:
-                    os.killpg(proc.pid, 0)
-                except ProcessLookupError:
+                if not group_has_live_members(proc.pid):
                     break
                 time.sleep(.1)
-    proc.wait(timeout=5)
+        if group_has_live_members(proc.pid):
+            raise RuntimeError("process group still has live members")
+    except Exception as exc:
+        raise CleanupUnverified("process group cleanup unverified") from exc
+    finally:
+        # Reap the direct child even if group inspection failed.
+        try:
+            proc.wait(timeout=5)
+        except Exception as exc:
+            raise CleanupUnverified("child exit unverified") from exc
 
 
 def inspect_checkout(cfg, place, branch):
@@ -220,7 +249,6 @@ def run(cfg, hub, job, folder, cancel, lock_fd):
                     if (cancel.wait(.2) or time.monotonic() >= deadline
                             or logfile.stat().st_size > LIMIT):
                         result["phase"] = "cancelled" if cancel.is_set() else "failed"
-                        terminate(p)
                         break
                 else:
                     if cancel.is_set():
@@ -228,8 +256,11 @@ def run(cfg, hub, job, folder, cancel, lock_fd):
                     elif p.returncode == 0:
                         result["phase"] = "completed"
             finally:
-                if p.poll() is None:
+                try:
                     terminate(p)
+                except CleanupUnverified:
+                    result["cleanup_unverified"] = p.pid
+                    raise
         session, completed, tests = parse_events(logfile, cfg["targets"][job["task"]["repo"]]["tests"])
         if result["phase"] == "completed" and not completed:
             result["phase"] = "failed"
@@ -240,6 +271,8 @@ def run(cfg, hub, job, folder, cancel, lock_fd):
         base = folder/"base"
         if base.is_file() and match(r"[a-f0-9]{40}", value := base.read_text().strip()):
             result["base"] = value
+    except CleanupUnverified:
+        result["phase"] = "interrupted"
     except Exception:  # No transport errors, credentials or Codex stdout reach GitHub.
         result["phase"] = "cancelled" if cancel.is_set() else "failed"
     return result

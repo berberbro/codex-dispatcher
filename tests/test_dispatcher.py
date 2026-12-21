@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import stat
+import signal
 import subprocess
 import sys
 import tempfile
@@ -139,6 +140,25 @@ class Queue(unittest.TestCase):
         self.assertEqual(b.jobs["1"]["phase"],"interrupted")
         self.assertEqual(b.jobs["1"]["session"],UUID)
 
+    def test_unverified_cleanup_blocks_work_across_restart(self):
+        self.hub.feed += [issue(2)]
+        with patch("dispatcher.service.run",return_value=dict(phase="interrupted",cleanup_unverified=12345)):
+            self.broker.tick()
+            self.wait()
+        self.assertEqual(self.broker.jobs["1"]["cleanup_unverified"],12345)
+        reopened=State(self.folder,91)
+        b=Broker(CFG,self.hub,reopened,1)
+        b.recover()
+        self.hub.notes[1].append(comment(7,"/retry"))
+        with patch("dispatcher.service.run") as run, patch("dispatcher.service.perform") as export:
+            b.tick()
+            b.jobs["2"]["exports"]={"99":dict(phase="queued")}
+            b.launch_export()
+            run.assert_not_called()
+            export.assert_not_called()
+        self.assertIsNone(b.active)
+        self.assertIsNone(b.export_active)
+
     def test_outbox_handles_lost_ack(self):
         self.broker.discover()
         with patch.object(self.hub,"post",side_effect=lambda n,b: (
@@ -220,25 +240,91 @@ class Worker(unittest.TestCase):
                                          commit="a"*40,dirty=False))
 
     def test_real_process_cancel(self):
+        for unverified in (False, True):
+            with self.subTest(unverified=unverified), tempfile.TemporaryDirectory() as d:
+                folder=Path(d)
+                script=folder/"codex"
+                script.write_text(f"#!{sys.executable}\nimport os, subprocess, sys, time\n"
+                                  "child=subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+                                  "print(f'started {os.getpid()} {child.pid}',flush=True)\n"
+                                  "time.sleep(60)\n")
+                script.chmod(0o700)
+                task=dict(task=p.task(issue(),CFG),turn=1,branch="dispatch/1-c001")
+                flag=threading.Event()
+                ready=threading.Event()
+                log=folder/"turn-1.jsonl"
+                def cancel_when_started():
+                    deadline=time.monotonic()+15
+                    while time.monotonic()<deadline:
+                        if log.exists() and "started " in log.read_text():
+                            ready.set()
+                            break
+                        time.sleep(.05)
+                    flag.set()
+                watcher=threading.Thread(target=cancel_when_started,daemon=True)
+                watcher.start()
+                real_killpg=os.killpg
+                def darwin_killpg(pgid, sig):
+                    if sig == 0:
+                        raise PermissionError("Darwin signal-zero probe")
+                    return real_killpg(pgid,sig)
+                real_terminate=w.terminate
+                def cleanup(proc):
+                    real_terminate(proc)
+                    if unverified:
+                        raise w.CleanupUnverified("simulated uncertainty")
+                try:
+                    with patch("dispatcher.worker.prepare",return_value=folder), patch(
+                            "dispatcher.worker.git",side_effect=[task["branch"],"a"*40,""]), patch(
+                            "dispatcher.worker.os.killpg",side_effect=darwin_killpg), patch(
+                            "dispatcher.worker.terminate",side_effect=cleanup):
+                        with (folder/"lock").open("wb") as lock:
+                            result=w.run(dict(CFG,codex_bin=str(script)),None,task,folder,
+                                         flag,lock.fileno())
+                finally:
+                    watcher.join(16)
+                self.assertTrue(ready.is_set(),"worker did not emit startup evidence")
+                _, leader, child=log.read_text().split()
+                self.assertFalse(w.group_has_live_members(int(leader)))
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(int(leader),0)
+                self.assertEqual(result["phase"],"interrupted" if unverified else "cancelled")
+                self.assertEqual(result.get("cleanup_unverified"),int(leader) if unverified else None)
+
+    def test_terminate_escalates_stubborn_group(self):
         with tempfile.TemporaryDirectory() as d:
-            folder=Path(d)
-            script=folder/"codex"
-            script.write_text(f"#!{sys.executable}\nimport time\nprint('started',flush=True)\ntime.sleep(60)\n")
-            script.chmod(0o700)
-            task=dict(task=p.task(issue(),CFG),turn=1,branch="dispatch/1-c001")
-            flag=threading.Event()
-            timer=threading.Timer(.4,flag.set)
-            timer.start()
+            ready=Path(d)/"ready"
+            proc=subprocess.Popen([sys.executable,"-c",
+                "import signal, time, pathlib, sys; "
+                "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+                "pathlib.Path(sys.argv[1]).touch(); time.sleep(60)", str(ready)],
+                start_new_session=True)
             try:
-                with patch("dispatcher.worker.prepare",return_value=folder), patch(
-                        "dispatcher.worker.git",side_effect=[task["branch"],"a"*40,""]):
-                    with (folder/"lock").open("wb") as lock:
-                        result=w.run(dict(CFG,codex_bin=str(script)),None,task,folder,
-                                     flag,lock.fileno())
+                deadline=time.monotonic()+15
+                while not ready.exists() and time.monotonic()<deadline:
+                    time.sleep(.05)
+                self.assertTrue(ready.exists())
+                w.terminate(proc)
+                self.assertEqual(proc.returncode,-signal.SIGKILL)
+                self.assertFalse(w.group_has_live_members(proc.pid))
             finally:
-                timer.cancel()
-            self.assertEqual(result["phase"],"cancelled")
-            self.assertIn("started",(folder/"turn-1.jsonl").read_text())
+                if proc.poll() is None:
+                    os.killpg(proc.pid,signal.SIGKILL)
+                proc.wait(timeout=5)
+
+    def test_live_group_permission_error_is_not_success(self):
+        with tempfile.TemporaryDirectory() as d:
+            proc=subprocess.Popen([sys.executable,"-c","import time; time.sleep(60)"],
+                                  start_new_session=True)
+            try:
+                with patch("dispatcher.worker.os.killpg",side_effect=PermissionError), patch.object(
+                        proc,"wait",side_effect=subprocess.TimeoutExpired(proc.args,5)):
+                    with self.assertRaises(w.CleanupUnverified):
+                        w.terminate(proc)
+            finally:
+                os.killpg(proc.pid,signal.SIGKILL)
+                proc.wait(timeout=5)
+
 
 
 if __name__ == "__main__":
