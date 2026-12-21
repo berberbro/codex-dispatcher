@@ -193,6 +193,8 @@ class Broker:
 
     def report(self, j, event):
         lines = [f"State: **{j['phase']}**. Branch: `{j['branch']}`."]
+        if j.get("cleanup_unverified"):
+            lines.append("Local process cleanup could not be verified. All new work is blocked until local operator recovery.")
         if j.get("base"):
             lines.append(f"Checkout base: `{j['base']}`.")
         if j.get("commit"):
@@ -290,7 +292,8 @@ class Broker:
                             reviewer=comment["user"]["id"],sha256=data[2] if len(data)==3 else None)
 
     def launch_export(self):
-        if self.active is not None or self.export_active is not None:
+        if (self.active is not None or self.export_active is not None
+                or any(j.get("cleanup_unverified") for j in self.jobs.values())):
             return
         for j in self.jobs.values():
             if j["number"] not in self.open:
@@ -341,7 +344,8 @@ class Broker:
         self.export_active = self.export_thread = None
 
     def launch(self):
-        if self.active is not None or self.export_active is not None:
+        if (self.active is not None or self.export_active is not None
+                or any(j.get("cleanup_unverified") for j in self.jobs.values())):
             return
         for j in self.jobs.values():
             if (j["number"] in self.open and not j.get("requires_resume")
