@@ -4,6 +4,8 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
+import sys
 import tempfile
 import threading
 import time
@@ -12,7 +14,7 @@ from unittest.mock import patch
 from urllib.parse import urlencode
 
 from dispatcher import dashboard as d, monitor as m
-from dispatcher.service import Broker, State
+from dispatcher.service import Broker, State, start
 from test_dispatcher import CFG, FakeGH, TARGET, issue
 
 
@@ -135,6 +137,29 @@ class MonitorTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
             thread.join(3)
+
+    def test_start_publishes_offline_snapshot_on_clean_stop(self):
+        runtime=self.root/"runtime"
+        runtime.mkdir(mode=0o700)
+        script=self.root/"fake-codex"
+        script.write_text(f"#!{sys.executable}\nprint('Logged in using ChatGPT')\n")
+        script.chmod(0o700)
+        cfg=dict(self.cfg,codex_bin=str(script),gh_bin=sys.executable,poll_seconds=5)
+        self.hub.env={"GH_TOKEN":"synthetic"}
+        self.hub.api=lambda path: {"id":CFG["reporter_user_id"]}
+        during=[]
+        def issues():
+            during.append(m.read_feed(self.feed,CFG["queue_repo"],91))
+            (runtime/"stop").touch()
+            return iter([])
+        self.hub.issues=issues
+        for sig in (signal.SIGINT,signal.SIGTERM):
+            self.addCleanup(signal.signal,sig,signal.getsignal(sig))
+        with patch("dispatcher.service.run") as model:
+            start(cfg,self.hub,runtime)
+            model.assert_not_called()
+        self.assertTrue(during[0]["online"])
+        self.assertFalse(m.read_feed(self.feed,CFG["queue_repo"],91)["online"])
 
     def test_read_only_http_does_not_post(self):
         m.publish(self.cfg,self.broker)
