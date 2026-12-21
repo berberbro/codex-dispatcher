@@ -1,0 +1,32 @@
+{
+  "queue_repo": "example-owner/private-dispatch-queue",
+  "queue_repo_id": 100001,
+  "queue_branch": "main",
+  "authorized_user_ids": [100002],
+  "reporter_user_id": 100002,
+  "state_dir": "~/Library/Application Support/CodexDispatcher",
+  "codex_home": "~/.codex-dispatcher",
+  "codex_bin": "/opt/homebrew/bin/codex",
+  "gh_bin": "/opt/homebrew/bin/gh",
+  "git_bin": "/usr/bin/git",
+  "git_author_name": "Dispatch Review",
+  "git_author_email": "100002+example-owner@users.noreply.github.com",
+  "worker_path": "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+  "poll_seconds": 30,
+  "task_timeout_seconds": 2700,
+  "enable_exports": false,
+  "legacy_export_root": null,
+  "artifact_max_bytes": 536870912,
+  "targets": {
+    "example-owner/engine": {
+      "id": 100003,
+      "base": "main",
+      "tests": {"unit": "python3 -m unittest discover -s tests -v"}
+    },
+    "example-owner/app": {
+      "id": 100004,
+      "base": "main",
+      "tests": {"unit": "node --test tests/*.test.mjs"}
+    }
+  }
+}

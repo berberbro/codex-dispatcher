@@ -1,0 +1,65 @@
+# Inert review template. Install only on the protected default branch of the private queue.
+name: Dispatcher draft publisher
+"on":
+  workflow_dispatch:
+    inputs:
+      request:
+        description: Exact candidate JSON from the private task issue
+        required: true
+        type: string
+permissions: {}
+concurrency:
+  group: dispatcher-publication
+  cancel-in-progress: false
+jobs:
+  preview:
+    if: github.event.repository.private && github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      actions: read
+      issues: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify requester and preview exact approval digest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -m dispatcher.publish preview --policy .github/dispatcher-publish-policy.json
+  publish:
+    needs: preview
+    environment: dispatcher-publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify human approval and fetch hash-pinned candidate data
+        id: candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -m dispatcher.publish prepare --policy .github/dispatcher-publish-policy.json --pack "$RUNNER_TEMP/candidate.pack"
+      - name: Mint a short-lived token for only the authorized target
+        id: target
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
+        with:
+          app-id: ${{ vars.DISPATCHER_PUBLISH_APP_ID }}
+          private-key: ${{ secrets.DISPATCHER_PUBLISH_APP_KEY }}
+          owner: ${{ steps.candidate.outputs.owner }}
+          repositories: ${{ steps.candidate.outputs.repository }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Validate Git data and publish draft only
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISH_TOKEN: ${{ steps.target.outputs.token }}
+        run: python3 -m dispatcher.publish publish --policy .github/dispatcher-publish-policy.json --pack "$RUNNER_TEMP/candidate.pack"
