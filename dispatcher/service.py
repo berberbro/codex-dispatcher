@@ -17,6 +17,7 @@ from . import protocol as p
 from .artifacts import HARD_CAP
 from .github import GitHub, HubError
 from .exports import perform
+from . import monitor
 from .worker import codex_env, inspect_checkout, parse_events, run
 
 
@@ -64,6 +65,17 @@ def config(path):
     root, home = Path(cfg["state_dir"]), Path(cfg["codex_home"])
     if root == home or root in home.parents or home in root.parents:
         raise ValueError("Codex home and dispatcher state must be separate")
+    if cfg.get("monitor_dir"):
+        directory = Path(cfg["monitor_dir"]).expanduser()
+        if not directory.is_absolute() or any(
+                directory == x or directory in x.parents or x in directory.parents for x in (root,home)):
+            raise ValueError("monitor directory must be separate from private state and Codex home")
+        cfg["monitor_dir"] = str(directory)
+        fd = monitor.monitor_directory(directory)
+        os.close(fd)
+    cfg.setdefault("monitor_details", False)
+    if type(cfg["monitor_details"]) is not bool:
+        raise ValueError("monitor_details must be boolean")
     cfg.setdefault("enable_exports", False)
     if type(cfg["enable_exports"]) is not bool:
         raise ValueError("enable_exports must be boolean")
@@ -362,6 +374,9 @@ class Broker:
                         continue
                     j["feedback"] = feedback or "Continue the authorized task and recheck acceptance."
                 j["phase"] = "running"
+                j["monitor_started_at"] = time.time()
+                j.pop("monitor_finished_at", None)
+                j.pop("monitor_changes", None)
                 j["turn"] += 1
                 j["tests"] = {}
                 j["pr"] = None
@@ -384,6 +399,9 @@ class Broker:
         self.thread.join()
         j = self.jobs[str(self.active)]
         j.update(result)
+        j["monitor_finished_at"] = time.time()
+        if self.cfg.get("monitor_dir") and not j.get("cleanup_unverified"):
+            j["monitor_changes"] = monitor.checkout_summary(self.cfg,self.folder(j),j.get("base"))
         if result["phase"] != "completed":
             self.pause(j)
         self.report(j, f"result-{j['turn']}")
@@ -429,6 +447,20 @@ def start(cfg, hub, root):
         state = State(root, cfg["queue_repo_id"])
         broker = Broker(cfg, hub, state, lock.fileno())
         broker.recover()
+        last_monitor = 0
+        def update_monitor(online=True):
+            nonlocal last_monitor
+            if not cfg.get("monitor_dir"):
+                return
+            now = time.monotonic()
+            if online and now-last_monitor < 2:
+                return
+            last_monitor = now
+            try:
+                monitor.publish(cfg,broker,online)
+            except (OSError, ValueError, RuntimeError):
+                print("Local monitoring snapshot unavailable.", file=sys.stderr)
+        update_monitor()
         try:
             while not stop.is_set() and not marker.exists():
                 try:
@@ -437,11 +469,13 @@ def start(cfg, hub, root):
                     print("GitHub unavailable or private queue check failed; no new turn started.", file=sys.stderr)
                     broker.finish()
                     broker.finish_export()
+                update_monitor()
                 # Wake promptly after a terminal result or a local stop request.
                 deadline = time.monotonic() + cfg["poll_seconds"]
                 while time.monotonic() < deadline and not marker.exists() and not stop.wait(.25):
                     broker.finish()
                     broker.finish_export()
+                    update_monitor()
         finally:
             broker.cancel.set()
             broker.export_cancel.set()
@@ -456,3 +490,4 @@ def start(cfg, hub, root):
                 broker.export_thread.join()
                 broker.finish_export()
             marker.unlink(missing_ok=True)
+            update_monitor(online=False)
