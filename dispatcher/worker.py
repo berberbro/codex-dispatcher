@@ -54,7 +54,7 @@ def git(cfg, cwd, *args, env=None, timeout=60):
     env = env if env is not None else codex_env(cfg)
     env = {**env, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
            "GIT_TERMINAL_PROMPT": "0", "GIT_NO_REPLACE_OBJECTS": "1"}
-    result = subprocess.run([cfg["git_bin"], "-c", "core.hooksPath=/dev/null", *args],
+    result = subprocess.run([cfg["git_bin"], "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", *args],
                             cwd=cwd, env=env, capture_output=True, timeout=timeout)
     if result.returncode:
         raise RuntimeError("git checkout or inspection failed")

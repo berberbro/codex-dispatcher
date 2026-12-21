@@ -69,3 +69,11 @@ exact commit hashes, run URLs, file SHA-256 and elapsed times.
 7. Stop, remove the test staging assets, and delete the synthetic run artifacts
    if policy calls for it. Do not merge, deploy, install persistent startup,
    promote the checkpoint or enable real payments as part of this smoke.
+
+## Hosted publisher
+
+The suite also exercises separate actor/digest approval, base protection,
+read-only bundle processing, exact-head draft-only behavior and lost-response
+reconciliation. The publisher template is inert. Use the
+[disposable hosted publisher smoke checklist](publisher-proposal.md#code-and-recovery-constraints)
+only after separately approving installation.

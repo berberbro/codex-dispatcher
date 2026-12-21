@@ -51,8 +51,8 @@ neither the installer nor broker enables an overage.
 4. Comments carry only broker-generated state, validated refs and constrained
    test statuses. Raw prompts, artifacts, model/Codex output and tokens stay
    outside comments. PR reporting checks the target repository, exact branch,
-   and current HEAD. A human reviews, reruns required checks and publishes.
-   The broker never writes to either target repository remotely.
+   and current HEAD. A human reviews and requests draft publication manually or via a separate
+   human-gated hosted job. The Mac broker never writes to target repos.
 5. Explicit exports use a separate queue-only credential and run between
    Codex turns. Each source is one filename within a fixed task output or
    separately installed legacy staging root. Every directory and file is
@@ -83,10 +83,10 @@ neither the installer nor broker enables an overage.
   old logs local, prune finished task directories only after back up and stop.
 - Close finished queue issues and keep the open queue small (about ten is a
   good initial limit). Long-lived queues, multiple Macs, durable distributed
-  leases, automatic branch/PR writing and live streaming are out of scope.
+  leases, unattended branch/PR writing and live streaming are out of scope.
 - The relay has a 1 GiB hard cap per file; the example caps the adapter at
   512 MiB. Use approved, separately hashed chunks above the cap. The sender
   needs room for the input, its snapshot and verification download. Never
   transfer sensitive data to a repo with a broad reader list.
 
-Remote target publication remains a separate [publisher proposal](publisher-proposal.md).
+Review the separate [hosted publisher and its inactive template](publisher-proposal.md).

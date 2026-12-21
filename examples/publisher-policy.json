@@ -1,0 +1,17 @@
+{
+  "queue_repo": "example-owner/private-dispatch-queue",
+  "queue_repo_id": 100001,
+  "queue_branch": "main",
+  "requester_ids": [100002],
+  "reviewer_ids": [100005],
+  "task_author_ids": [100002, 100005],
+  "environment_id": 100006,
+  "targets": {
+    "example-owner/engine": {
+      "id": 100003, "base": "main", "guard_ruleset_id": 100007, "required_check": "Regression tests"
+    },
+    "example-owner/app": {
+      "id": 100004, "base": "main", "guard_ruleset_id": 100008, "required_check": "Regression tests"
+    }
+  }
+}

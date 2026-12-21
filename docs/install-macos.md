@@ -132,3 +132,7 @@ reconcile changes there and re-run the target checks. Push only the verified
 environment, never from the broker credential. If the reported branch and
 HEAD match, `/status` verifies the PR URL. Do not merge or promote anything
 without the founder's explicit approval and the target's exact-head CI.
+
+To use optional remote draft publication without write credentials on the Mac,
+follow the [separate hosted installation and approval design](publisher-proposal.md)
+after review. Do not install it alongside the default local setup.

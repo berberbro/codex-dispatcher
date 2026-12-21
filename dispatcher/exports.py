@@ -76,6 +76,9 @@ def perform(cfg, folder, number, op, staging, cancel):
     try:
         if cancel.is_set():
             return {"phase":"cancelled"}
+        if op["kind"] == "candidate":
+            from .candidate import candidate
+            return candidate(cfg,folder,number,op,staging,cancel)
         root = source_root(cfg, folder, op["root"], number)
         cap = cfg["artifact_max_bytes"]
         if op["kind"] == "artifact-info":

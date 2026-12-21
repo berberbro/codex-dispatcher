@@ -79,6 +79,9 @@ def command(comment, ids):
     m = re.fullmatch(r"/export (output|legacy) ("+NAME+r") ("+SHA+r")", b)
     if m:
         return "export", m.groups()
+    m = re.fullmatch(r"/candidate ([a-f0-9]{40})", b)
+    if m:
+        return "candidate", m[1]
     m = re.fullmatch(r"/retry-export ([1-9][0-9]{0,18})", b)
     if m:
         return "retry-export", int(m[1])

@@ -242,7 +242,7 @@ class Broker:
                                                self.cfg["targets"][j["task"]["repo"]]["id"])
                                if j.get("commit") else None)
                     self.report(j, f"status-{c['id']}")
-                elif cmd in ("export", "artifact-info", "retry-export"):
+                elif cmd in ("export", "artifact-info", "retry-export", "candidate"):
                     self.accept_export(j,c,cmd,feedback)
                 elif cmd in ("retry", "followup", "resume") and self.fresh(j,c):
                     in_flight = self.active == j["number"]
@@ -274,6 +274,13 @@ class Broker:
             if op and op["phase"] in ("failed","interrupted"):
                 op["phase"] = "queued"
                 op["reviewer"] = comment["user"]["id"]
+            return
+        if cmd == "candidate":
+            if j["phase"] != "completed" or j.get("commit") != data or j.get("dirty") is not False:
+                self.state.emit(j,f"candidate-refused-{cid}","Candidate must be the completed task's exact clean reported HEAD.")
+                return
+            ops[str(cid)]=dict(id=cid,kind=cmd,phase="queued",attempt=0,reviewer=comment["user"]["id"],
+                              head=data,base=j.get("base"),branch=j["branch"],target=j["task"]["repo"])
             return
         root, name = data[:2]
         if root == "legacy" and not self.cfg.get("legacy_export_root"):
@@ -319,7 +326,10 @@ class Broker:
         j = self.jobs[str(n)]
         op = j["exports"][cid]
         op.update(result)
-        if "reference" in result:
+        if "publication_request" in result:
+            message = ("Candidate prepared (no target write). Publisher workflow request: `"+
+                       json.dumps(result["publication_request"],sort_keys=True)+"`.")
+        elif "reference" in result:
             message = "Verified private Actions artifact: `"+json.dumps(result["reference"],sort_keys=True)+"`."
         elif "info" in result:
             i = result["info"]
